@@ -63,96 +63,142 @@ def is_noise_heading(heading: str) -> bool:
 # Level 1
 # ----------------------------------------------------------------------------
 def chunk_fixed_size(text: str, size: int = 1000, overlap: int = 100) -> list[str]:
-    """Cut `text` into pieces of `size` characters. Each piece starts `size - overlap`
-    characters after the previous one, so neighbouring pieces share `overlap` characters.
+    """Cut text into overlapping chunks."""
+    if size <= 0:
+        raise ValueError("size must be positive")
 
-    chunk_fixed_size("abcdefghij", size=4, overlap=1) -> ["abcd", "defg", "ghij"]
-    """
-    # TODO (Task 1, Level 1)
-    # Hint: step = size - overlap. Loop `start` over range(0, len(text), step) and take
-    #       text[start:start + size]. Stop once a piece reaches the end of the text.
-    raise NotImplementedError("Task 1 Level 1: chunk_fixed_size")
+    if overlap < 0 or overlap >= size:
+        raise ValueError("overlap must be non-negative and smaller than size")
+
+    chunks = []
+    step = size - overlap
+
+    for start in range(0, len(text), step):
+        chunk = text[start:start + size]
+        chunks.append(chunk)
+
+        if start + size >= len(text):
+            break
+
+    return chunks
 
 
 # ----------------------------------------------------------------------------
 # Level 2
 # ----------------------------------------------------------------------------
 def split_into_sections(markdown: str) -> list[tuple[str, str]]:
-    """Split an article (front matter already removed) into (section_path, body) pairs.
+    sections = []
+    current_path = "Introduction"
+    current_lines = []
+    current_h2 = ""
+    in_code = False
+    skipping = False
 
-    Rules:
-    - A new section starts at a line beginning with '## ' or '### ' (NOT '# ', the title).
-    - Lines inside code blocks (between ``` lines) are never headings, even if they start with '#'
-      (C++ code has '#include'!).
-    - section_path for '##' is the heading text, e.g. "Algorithm".
-      For '###' it is "<parent ## heading> > <### heading>", e.g. "Algorithm > Implementation".
-    - The text before the first '##' (the intro) gets section_path "Introduction".
-    - The '# Title' line itself is not part of any body.
-    - Sections whose own heading is noise (see is_noise_heading), and every '###' under a noise '##',
-      are dropped.
-    - Bodies are stripped of leading/trailing whitespace; sections with an empty body are dropped.
-    """
-    # TODO (Task 1, Level 2)
-    # Suggested plan:
-    #   sections = [("Introduction", [])]   # list of (path, list_of_lines)
-    #   current_h2 = ""; in_code = False; skipping = False
-    #   for line in markdown.splitlines():
-    #       - if the line starts with ``` (after .strip()), flip in_code
-    #       - outside code, skip the '# ' title line
-    #       - outside code, a line starting with '## ' or '### ' starts a new section:
-    #             work out its path, decide if it is noise, append (path, []) to sections
-    #             (append a marker like ("__noise__", []) for noise so its lines go nowhere useful)
-    #       - otherwise append the line to the LAST section's list of lines
-    #   finally join each section's lines with "\n", strip, and keep non-noise, non-empty ones.
-    raise NotImplementedError("Task 1 Level 2: split_into_sections")
+    for line in markdown.splitlines():
+        if line.strip().startswith("```"):
+            in_code = not in_code
+            current_lines.append(line)
+            continue
 
+        if not in_code and line.startswith("# "):
+            continue
 
+        if not in_code and (line.startswith("## ") or line.startswith("### ")):
+            body = "\n".join(current_lines).strip()
+
+            if body and not skipping:
+                sections.append((current_path, body))
+
+            current_lines = []
+
+            if line.startswith("### "):
+                heading = re.sub(r"\s*\{.*\}$", "", line[4:].strip()).strip()
+                current_path = f"{current_h2} > {heading}"
+                skipping = is_noise_heading(current_h2) or is_noise_heading(heading)
+            else:
+                heading = re.sub(r"\s*\{.*\}$", "", line[3:].strip()).strip()
+                current_h2 = heading
+                current_path = heading
+                skipping = is_noise_heading(heading)
+        else:
+            current_lines.append(line)
+
+    body = "\n".join(current_lines).strip()
+
+    if body and not skipping:
+        sections.append((current_path, body))
+
+    return sections
 # ----------------------------------------------------------------------------
 # Level 3
 # ----------------------------------------------------------------------------
 def merge_small_sections(sections: list[tuple[str, str]], min_chars: int = 300) -> list[tuple[str, str]]:
-    """Fix sections that are too small to be useful on their own.
+    """Merge sections that are too small to be useful on their own."""
+    if not sections:
+        return []
 
-    Walk through the sections in order, building a new list:
-    - if a section's body is shorter than `min_chars`, glue it onto the previous one;
-    - if the previous one is still shorter than `min_chars`, glue this one onto it
-      (this handles a tiny first section, like a 1-line introduction).
-    When gluing: paths are joined with ' + ' (e.g. "Introduction + Algorithm"),
-    bodies are joined with a blank line ("\\n\\n").
-    """
-    # TODO (Task 1, Level 3)
-    # Build a new list `merged` of [path, body] pairs (lists, so you can edit them).
-    # For each (path, body): glue it onto merged[-1] if body is small OR merged[-1] is small,
-    # otherwise start a new entry. Return a list of tuples.
-    raise NotImplementedError("Task 1 Level 3: merge_small_sections")
+    merged = []
 
+    for path, body in sections:
+        if not merged:
+            merged.append([path, body])
+            continue
 
-def _blocks(body: str) -> list[str]:
-    """Paragraphs separated by blank lines, but a ``` code block is always kept in one piece."""
-    blocks, current, in_code = [], [], False
-    for line in body.splitlines():
+        previous_path, previous_body = merged[-1]
+
+        if len(body) < min_chars or len(previous_body) < min_chars:
+            merged[-1][0] = previous_path + " + " + path
+            merged[-1][1] = previous_body + "\n\n" + body
+        else:
+            merged.append([path, body])
+
+    return [(path, body) for path, body in merged]
+def _blocks(text: str) -> list[str]:
+    """Split text into paragraphs while keeping fenced code blocks intact."""
+    lines = text.splitlines()
+    blocks = []
+    current = []
+    in_code = False
+
+    for line in lines:
         if line.strip().startswith("```"):
             in_code = not in_code
-        if not in_code and line.strip() == "" and current:
-            blocks.append("\n".join(current))
-            current = []
-        elif not (line.strip() == "" and not current):
             current.append(line)
+        elif not in_code and not line.strip():
+            if current:
+                blocks.append("\n".join(current))
+                current = []
+        else:
+            current.append(line)
+
     if current:
         blocks.append("\n".join(current))
+
     return blocks
 
-
 def split_large_section(body: str, max_chars: int = 2500) -> list[str]:
-    """Split a long body into parts of at most ~max_chars, cutting only between paragraphs
-    (blank lines) and never inside a code block. A single paragraph/code block longer than
-    max_chars stays whole. Parts are joined from paragraphs with a blank line between them."""
-    # TODO (Task 1, Level 3)
-    # Use the helper _blocks(body): it gives you paragraphs, with code blocks kept whole.
-    # Add blocks to a `current` part until adding the next one would go over max_chars,
-    # then start a new part.
-    raise NotImplementedError("Task 1 Level 3: split_large_section")
+    """Split a long section between paragraphs without breaking code blocks."""
+    blocks = _blocks(body)
 
+    if not blocks:
+        return []
+
+    parts = []
+    current = []
+
+    for block in blocks:
+        candidate = "\n\n".join(current + [block])
+
+        if current and len(candidate) > max_chars:
+            parts.append("\n\n".join(current))
+            current = [block]
+        else:
+            current.append(block)
+
+    if current:
+        parts.append("\n\n".join(current))
+
+    return parts
 
 # ----------------------------------------------------------------------------
 # Putting it together (given; uses your functions above)

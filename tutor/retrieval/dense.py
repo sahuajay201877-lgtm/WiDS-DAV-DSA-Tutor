@@ -16,19 +16,22 @@ import numpy as np
 # Level 1
 # ----------------------------------------------------------------------------
 def cosine_similarity(a: np.ndarray, b: np.ndarray) -> float:
-    """cos(angle between a and b) = (a . b) / (|a| * |b|).  1 = same direction, 0 = unrelated.
-    Return 0.0 if either vector is all zeros."""
-    # TODO (Task 3, Level 1)   Hint: np.dot and np.linalg.norm
-    raise NotImplementedError("Task 3 Level 1: cosine_similarity")
+    """Calculate cosine similarity between two vectors."""
+    norm_a = np.linalg.norm(a)
+    norm_b = np.linalg.norm(b)
+
+    if norm_a == 0 or norm_b == 0:
+        return 0.0
+
+    return float(np.dot(a, b) / (norm_a * norm_b))
 
 
 def normalize_rows(matrix: np.ndarray) -> np.ndarray:
-    """Divide every row by its length so each row has length 1 (rows of zeros stay zero).
-    After this, cosine similarity is just a dot product."""
-    # TODO (Task 3, Level 1)
-    # Hint: np.linalg.norm(matrix, axis=1, keepdims=True) gives each row's length.
-    #       Replace zero lengths by 1 before dividing (so you don't divide by zero).
-    raise NotImplementedError("Task 3 Level 1: normalize_rows")
+    """Normalize each row while keeping zero rows unchanged."""
+    norms = np.linalg.norm(matrix, axis=1, keepdims=True)
+    norms[norms == 0] = 1
+
+    return matrix / norms
 
 
 # ----------------------------------------------------------------------------
@@ -50,7 +53,7 @@ class SentenceTransformerEncoder:
 
 # ----------------------------------------------------------------------------
 # Level 2
-# ----------------------------------------------------------------------------
+# -------------------------------
 class DenseRetriever:
     name = "dense"
 
@@ -58,56 +61,78 @@ class DenseRetriever:
         self.chunks = chunks
         self.encoder = encoder
         self.cache_dir = cache_dir
-        self.query_prefix = query_prefix  # some models (e.g. bge, e5) want a prefix on queries
+        self.query_prefix = query_prefix
         self.matrix = self.build()
 
     def build(self) -> np.ndarray:
-        """Embed the index_text() of every chunk and return the row-normalized matrix.
-        (Level 3: load from / save to a cache file so we don't recompute every run.)"""
-        # TODO (Task 3, Level 2)
-        # texts = [c.index_text() for c in self.chunks]
-        # embed them with self.encoder.encode(texts, show_progress=True) and normalize the rows.
-        #
-        # TODO (Task 3, Level 3): caching. Embedding 1000+ chunks takes a while on a laptop.
-        # path = self._cache_path(); if it is not None and exists -> return np.load(path)
-        # otherwise compute, then save with np.save(path, matrix) (create the folder first).
-        raise NotImplementedError("Task 3 Level 2: DenseRetriever.build")
+        """Load cached embeddings or compute and save them."""
+        cache_path = self._cache_path()
+
+        if cache_path is not None and cache_path.exists():
+            print(f"Loading embeddings from cache: {cache_path}")
+            return np.load(cache_path)
+
+        texts = [c.index_text() for c in self.chunks]
+        matrix = self.encoder.encode(texts, show_progress=True)
+        matrix = normalize_rows(matrix)
+
+        if cache_path is not None:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            np.save(cache_path, matrix)
+            print(f"Saved embeddings to cache: {cache_path}")
+
+        return matrix
 
     def _cache_path(self) -> Path | None:
-        """A cache file name that changes whenever the model or the chunks change."""
+        """Generate a cache filename based on the model and corpus."""
         if self.cache_dir is None:
             return None
+
         h = hashlib.md5()
         h.update(getattr(self.encoder, "model_name", type(self.encoder).__name__).encode())
+
         for c in self.chunks:
             h.update(c.id.encode())
             h.update(c.index_text().encode())
+
         return Path(self.cache_dir) / f"{h.hexdigest()[:16]}.npy"
 
     def search(self, query: str, k: int = 5):
-        """Return [(chunk, similarity), ...] for the k most similar chunks, best first."""
-        # TODO (Task 3, Level 2)
-        # 1. embed the query: self.encoder.encode([self.query_prefix + query])[0], then normalize it
-        # 2. similarities = self.matrix @ q   (one number per chunk; works because rows are normalized)
-        # 3. take the k highest (np.argsort(-sims)[:k] is fine; np.argpartition is faster)
-        # 4. return [(self.chunks[i], float(sims[i])), ...] best first
-        raise NotImplementedError("Task 3 Level 2: DenseRetriever.search")
+        """Find the k most semantically similar chunks."""
+        query_vector = self.encoder.encode(
+            [self.query_prefix + query]
+        )[0]
+
+        query_vector = normalize_rows(query_vector.reshape(1, -1))[0]
+        similarities = self.matrix @ query_vector
+        top_indices = np.argsort(similarities)[::-1][:k]
+
+        return [
+            (self.chunks[i], float(similarities[i]))
+            for i in top_indices
+        ]
 
 
-# ----------------------------------------------------------------------------
-# Level 3: a first taste of hybrid search (Week 3 goes much further)
-# ----------------------------------------------------------------------------
-def reciprocal_rank_fusion(rankings: list[list[str]], k: int = 60) -> list[tuple[str, float]]:
-    """Combine several ranked lists of chunk ids into one.
+def reciprocal_rank_fusion(
+    rankings: list[list[str]], k: int = 60
+) -> list[tuple[str, float]]:
+    """Combine ranked lists using reciprocal rank fusion."""
+    scores = {}
+    first_seen = {}
+    order = 0
 
-    Each list gives every id it contains a score of 1 / (k + rank), with rank starting at 1.
-    An id's final score is the sum over all lists. Return (id, score) sorted best first
-    (ties: the id that appeared first in the earliest list wins).
-    """
-    # TODO (Task 3, Level 3)
-    # scores = {}; for each ranking, for rank, cid in enumerate(ranking, start=1): add 1/(k + rank)
-    # Remember where each id was first seen so you can break ties as described.
-    raise NotImplementedError("Task 3 Level 3: reciprocal_rank_fusion")
+    for ranking in rankings:
+        for rank, chunk_id in enumerate(ranking, start=1):
+            scores[chunk_id] = scores.get(chunk_id, 0.0) + 1 / (k + rank)
+
+            if chunk_id not in first_seen:
+                first_seen[chunk_id] = order
+                order += 1
+
+    return sorted(
+        scores.items(),
+        key=lambda item: (-item[1], first_seen[item[0]])
+    )
 
 
 class HybridRetriever:
