@@ -129,10 +129,19 @@ def _limit_resources(memory_mb: int | None, output_mb: int, cpu_seconds: int):
     os.setsid()  # its own process group, so we can stop it AND anything it started
     if memory_mb is not None:
         mem = memory_mb * 1024 * 1024
-        resource.setrlimit(resource.RLIMIT_AS, (mem, mem))         # total memory
+        try:
+            resource.setrlimit(resource.RLIMIT_AS, (mem, mem))     # total memory
+        except (ValueError, OSError):
+            pass
     out = output_mb * 1024 * 1024
-    resource.setrlimit(resource.RLIMIT_FSIZE, (out, out))          # biggest file = the output
-    resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))  # backup timer
+    try:
+        resource.setrlimit(resource.RLIMIT_FSIZE, (out, out))      # biggest file = the output
+    except (ValueError, OSError):
+        pass
+    try:
+        resource.setrlimit(resource.RLIMIT_CPU, (cpu_seconds, cpu_seconds + 1))  # backup timer
+    except (ValueError, OSError):
+        pass
 
 
 def _run_with_limits(cmd: list[str], input_text: str, folder: str, time_limit: float,
@@ -186,8 +195,31 @@ def check_syntax(code: str, language: str = "python") -> list[SyntaxIssue]:
         Return one SyntaxIssue per "error:" line, with the line number and the text after
         "error: ". Ignore "warning:" and "note:" lines.
     """
-    # TODO (Task 1)
-    raise NotImplementedError("Task 1: check_syntax")
+    if language == "python":
+        try:
+            compile(code, "main.py", "exec")
+            return []
+        except SyntaxError as e:
+            return [SyntaxIssue(line=e.lineno or 1, message=e.msg or str(e))]
+    elif language == "cpp":
+        if not cpp_available():
+            return [SyntaxIssue(line=1, message=f"C++ compiler '{CPP_COMPILER}' not found")]
+        proc = subprocess.run(
+            [CPP_COMPILER, "-std=c++17", "-fsyntax-only", "-x", "c++", "-"],
+            input=code,
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+        issues: list[SyntaxIssue] = []
+        pattern = re.compile(r"^<stdin>:(\d+):(?:\d+:)?\s*error:\s*(.+)$")
+        for line in (proc.stderr or "").splitlines():
+            m = pattern.match(line.strip())
+            if m:
+                issues.append(SyntaxIssue(line=int(m.group(1)), message=m.group(2).strip()))
+        return issues
+    else:
+        raise ValueError(f"Unsupported language: {language}")
 
 
 # ----------------------------------------------------------------------------
@@ -208,8 +240,19 @@ def classify(returncode: int | None, stderr: str, timed_out: bool) -> str:
     On Linux and macOS, a program killed by signal S gets returncode -S.
     Use hasattr(signal, "SIGXFSZ") before using a signal name: Windows doesn't have them.
     """
-    # TODO (Task 1)
-    raise NotImplementedError("Task 1: classify")
+    if timed_out:
+        return "TLE"
+    if returncode == 0:
+        return "OK"
+    if "MemoryError" in stderr:
+        return "MLE"
+    if "File too large" in stderr or (hasattr(signal, "SIGXFSZ") and returncode == -signal.SIGXFSZ):
+        return "OLE"
+    if hasattr(signal, "SIGXCPU") and returncode == -signal.SIGXCPU:
+        return "TLE"
+    if hasattr(signal, "SIGKILL") and returncode == -signal.SIGKILL:
+        return "MLE"
+    return "RE"
 
 
 # ----------------------------------------------------------------------------
@@ -235,8 +278,34 @@ def run_code(code: str, language: str = "python", input_text: str = "", time_lim
       3. rc, out, err, timed_out, seconds = _run_with_limits(cmd, input_text, folder, ...)
       4. Return RunResult(classify(rc, err, timed_out), out, err[-4000:], rc, seconds)
     """
-    # TODO (Task 1)
-    raise NotImplementedError("Task 1: run_code")
+    with tempfile.TemporaryDirectory() as folder:
+        if language == "python":
+            issues = check_syntax(code, "python")
+            if issues:
+                msg = "\n".join(f"line {i.line}: {i.message}" for i in issues)
+                return RunResult(verdict="CE", stdout="", stderr=msg, returncode=None, seconds=0.0)
+            main_py = os.path.join(folder, "main.py")
+            guard_py = os.path.join(folder, "guard.py")
+            with open(main_py, "w", encoding="utf-8") as f:
+                f.write(code)
+            with open(guard_py, "w", encoding="utf-8") as f:
+                f.write(GUARD)
+            cmd = [sys.executable, "-I", guard_py, main_py]
+            mem_arg: int | None = memory_mb
+        elif language == "cpp":
+            exe, messages = compile_cpp(code, folder)
+            if exe is None:
+                return RunResult(verdict="CE", stdout="", stderr=messages[-4000:], returncode=None, seconds=0.0)
+            cmd = [exe]
+            mem_arg = None
+        else:
+            raise ValueError(f"Unsupported language: {language}")
+
+        rc, out, err, timed_out, seconds = _run_with_limits(
+            cmd, input_text, folder, time_limit, mem_arg, output_mb
+        )
+        verdict = classify(rc, err, timed_out)
+        return RunResult(verdict=verdict, stdout=out, stderr=err[-4000:], returncode=rc, seconds=seconds)
 
 
 def run_python(code: str, stdin: str = "", time_limit: float = 2.0, memory_mb: int = 256,
